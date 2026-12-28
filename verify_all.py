@@ -32,9 +32,11 @@ def _lcm(a: int, b: int) -> int:
 
 
 def parse_frac(v) -> Fraction:
-    if isinstance(v, int):
+    if type(v) is int:
         return Fraction(v)
-    s = str(v).strip()
+    if not isinstance(v, str):
+        raise ValueError("Expected an integer or a quoted rational")
+    s = v.strip()
     if "/" in s:
         a, b = s.split("/")
         return Fraction(int(a), int(b))
@@ -47,12 +49,28 @@ def load_scheme(path: Path):
             data = json.load(f)
     else:
         data = json.loads(path.read_text(encoding="utf-8"))
-    m, n, p = [int(x) for x in data["format"]]
-    R = int(data["rank"])
-    U = [{int(c): parse_frac(v) for c, v in row} for row in data["u_sparse"]]
-    V = [{int(c): parse_frac(v) for c, v in row} for row in data["v_sparse"]]
-    W = [{int(c): parse_frac(v) for c, v in row} for row in data["w_sparse"]]
-    assert len(U) == R and len(V) == R and len(W) == R
+    m, n, p = data["format"]
+    R = data["rank"]
+    if any(type(x) is not int or x < 1 for x in (m, n, p, R)):
+        raise ValueError("Dimensions and rank must be positive integers")
+
+    def sparse_rows(name, width):
+        rows = data[name]
+        if len(rows) != R:
+            raise ValueError(f"{name} has {len(rows)} rows, expected {R}")
+        result = []
+        for r, row in enumerate(rows):
+            parsed = {}
+            for c, v in row:
+                if type(c) is not int or not 0 <= c < width or c in parsed:
+                    raise ValueError(f"Invalid or repeated column {c!r} in {name}[{r}]")
+                parsed[c] = parse_frac(v)
+            result.append(parsed)
+        return result
+
+    U = sparse_rows("u_sparse", m * n)
+    V = sparse_rows("v_sparse", n * p)
+    W = sparse_rows("w_sparse", m * p)
     return data, (m, n, p, R), U, V, W
 
 
@@ -83,11 +101,13 @@ def verify_exact_crt(U, V, W, m: int, n: int, p: int) -> tuple[bool, str]:
         prod *= pr
         if prod > 2 * B:
             break
-    assert prod > 2 * B, f"Need more primes for bound B={B}"
+    if prod <= 2 * B:
+        raise ValueError(f"Need more primes for bound B={B}")
 
     # 15-bit split float64 BLAS is mathematically bit-exact when R * 32767^2 < 2^52 (R < 4.19e6)!
     MASK15 = np.int64((1 << 15) - 1)
-    assert R * (32767 * 32767) < (1 << 52)
+    if R * (32767 * 32767) >= (1 << 52):
+        raise ValueError("Rank too large for the 15-bit exact dot-product bound")
     for pr in primes:
         Ua = np.zeros((R, L1), dtype=np.int64)
         Va = np.zeros((R, L2), dtype=np.int64)
